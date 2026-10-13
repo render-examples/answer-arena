@@ -11,10 +11,9 @@
  * toward the limits so a double-click cannot pass the check twice and so queued
  * work is not admitted twice over.
  *
- * A dispatch failure marks the run failed, so a draft older than this only
- * happens when the process died between committing the row and dispatching it.
- * Those are failed on the next admission check rather than blocking a session
- * forever.
+ * A missing dispatch reply keeps the draft active while recovery reuses its
+ * saved submission key. Drafts past this deadline fail instead of being
+ * resubmitted indefinitely or permanently occupying a session slot.
  */
 export const STRANDED_DRAFT_SECONDS = 600;
 

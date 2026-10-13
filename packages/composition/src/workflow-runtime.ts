@@ -1,10 +1,15 @@
-import { task } from "@renderinc/sdk/workflows";
+// Keep each concurrent task's Render context separate while application tasks
+// continue calling their children through the existing vendor-neutral functions.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { task, type TaskContext } from "@renderinc/sdk/workflows";
+
 import type {
   WorkflowRuntime,
   WorkflowTask,
   WorkflowTaskOptions,
 } from "@ragtime/core";
 
+const taskContexts = new AsyncLocalStorage<TaskContext>();
 const renderPlan = {
   large: "pro",
   small: "starter",
@@ -13,16 +18,26 @@ const renderPlan = {
 
 function createRenderWorkflowRuntime(): WorkflowRuntime {
   return {
-    defineTask(options, implementation) {
-      return task(
+    defineTask<TArgs extends unknown[], TResult>(
+      options: WorkflowTaskOptions,
+      implementation: WorkflowTask<TArgs, TResult>
+    ): WorkflowTask<TArgs, TResult> {
+      const definition = task<TArgs, TResult>(
         {
           name: options.name,
           plan: renderPlan[options.compute],
           timeoutSeconds: options.timeoutSeconds,
           retry: options.retry,
         },
-        implementation
-      ) as unknown as typeof implementation;
+        (context, ...args) => taskContexts.run(context, () => implementation(...args))
+      );
+      // SDK 1.2 returns a task definition. Calling a child must submit it through
+      // the current context so it still runs as a durable task on its own compute.
+      return async (...args) => {
+        const context = taskContexts.getStore();
+        if (!context) throw new Error("Workflow tasks can only run inside a task context.");
+        return context.run(definition, ...args);
+      };
     },
   };
 }

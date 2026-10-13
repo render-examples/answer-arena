@@ -2,7 +2,12 @@ export type WorkflowTaskArgs = readonly unknown[];
 
 /** Starts durable work without exposing an orchestration vendor to routes. */
 export interface WorkflowDispatcher {
-  dispatch(taskName: string, args: WorkflowTaskArgs): Promise<void>;
+  // The caller saves this key before dispatch so later recovery uses the same work.
+  dispatch(
+    taskName: string,
+    args: WorkflowTaskArgs,
+    idempotencyKey: string
+  ): Promise<{ taskRunId: string }>;
 }
 
 export type WorkflowCompute = "small" | "standard" | "large";

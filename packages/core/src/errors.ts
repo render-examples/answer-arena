@@ -223,7 +223,9 @@ export class WorkflowDispatchError extends Error {
     readonly code: WorkflowDispatchErrorCode,
     message: string,
     readonly detail: string,
-    readonly statusCode?: number
+    readonly statusCode?: number,
+    /** Missing replies can hide accepted work; only a definite rejection is safe to fail. */
+    readonly submissionState: "unknown" | "rejected" = "unknown"
   ) {
     super(message);
   }

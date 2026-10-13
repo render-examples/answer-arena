@@ -32,7 +32,7 @@ export async function reapAbandonedRuns(
     SET status = 'failed',
         error = CASE
           WHEN status = 'draft'
-            THEN 'Run never started: the workflow task was not dispatched.'
+            THEN 'Run did not report a start before the recovery deadline.'
           ELSE 'Run was abandoned: the workflow stopped reporting progress.'
         END,
         finished_at = now()

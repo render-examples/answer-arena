@@ -31,7 +31,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     const error = new Error(
       friendlyError(raw, { code: body.code, helpUrl: body.helpUrl })
     );
-    Object.assign(error, { code: body.code, helpUrl: body.helpUrl });
+    Object.assign(error, { code: body.code, helpUrl: body.helpUrl, statusCode: res.status });
     throw error;
   }
   const json = await res.json();

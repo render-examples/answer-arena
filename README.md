@@ -153,11 +153,35 @@ static/images/            README screenshots from the live deploy
 
 Internal npm packages still use the `@ragtime/*` scope; that is an implementation detail and does not change the product name.
 
+## Submission recovery
+
+A lost reply can hide a comparison that already started. The browser saves a
+request ID in tab storage before sending, and the server uses that ID for the
+comparison row and its Workflow submission key. A retry or reload recovers the
+saved comparison and its original inputs. An intentional new comparison receives
+a new ID, even with identical settings.
+
+Unknown submissions stay in draft and retain their admission slot. While the page
+is open, recovery checks run with at least 30 seconds between submission attempts
+and stop at the existing ten-minute draft deadline. Once a native task ID is saved,
+the web service stops submitting it. Recovery uses the existing event table, so no
+database schema change is needed.
+
+[Render's task-start key applies for 24 hours within one workflow version](https://api-docs.render.com/reference/createtask).
+Deploying a new workflow version can create a new native task for the same key.
+Task execution retries can also repeat side effects. Keep the existing budget,
+trial-claim, and provider-result protections.
+
+`pnpm test` checks request serialization, task-context compatibility, and browser
+request retention. To include the route and budget transaction checks, provide
+`TEST_DATABASE_URL` for a separate, migrated test database. These tests insert and
+remove test rows; never point them at a production database.
+
 ## Troubleshooting
 
 | Problem | Solution |
 | --- | --- |
-| Run stays in draft / 502 on start | Check `RENDER_API_KEY`, `WORKFLOW_SLUG`, and that the Workflow service is live in the same region |
+| Run stays in draft | The web service recovers uncertain submissions using the saved comparison ID. If it cannot confirm a start within ten minutes, the comparison fails. Check `RENDER_API_KEY`, `WORKFLOW_SLUG`, and the Workflow service configuration |
 | "Judge model required" | Set `JUDGE_MODEL` on web and workflows to a chat slug you can call |
 | Setup shows FAILED after retries | Open Inspect / the answer card for the provider reason (rate limit, missing model, credits) |
 | `sorry, too many clients already` | Lower `TRIAL_FANOUT_BATCH` / `EMBED_FANOUT_BATCH`, or raise `DB_POOL_MAX` on a larger Postgres plan |

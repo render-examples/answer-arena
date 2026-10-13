@@ -4,6 +4,10 @@ import { runEvents } from "./schema.js";
 
 export type RunEventType =
   | "run.status"
+  // Submission records survive web restarts and retain the accepted native run ID.
+  | "workflow.submitting"
+  | "workflow.accepted"
+  | "workflow.unknown"
   | "doc.ingested"
   | "embed.batch"
   | "trial.stage.started"

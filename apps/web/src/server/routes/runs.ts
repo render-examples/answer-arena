@@ -1,3 +1,6 @@
+// Browser-generated request IDs let a repeated POST find its existing comparison.
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
@@ -5,8 +8,7 @@ import {
   getAppConfig,
   envNumber,
   comboLabel,
-  safePersistedError,
-  WorkflowDispatchError,
+  type WorkflowDispatcher,
   RunAdmissionError,
   checkRunAdmission,
   STRANDED_DRAFT_SECONDS,
@@ -17,6 +19,7 @@ import {
 import { createWorkflowDispatcher } from "@ragtime/composition";
 import {
   getDb,
+  type Db,
   schema,
   getComboResults,
   listRunEvents,
@@ -33,6 +36,7 @@ import { getOwnedRun } from "../lib/ownership.js";
 import { asSessionRequest } from "../types.js";
 import { createRunPlan, getRunPlanRejection } from "./run-plan.js";
 import { getModelCatalog } from "../lib/catalog-cache.js";
+import { submitSavedRun } from "./run-submission.js";
 
 const { questions, runs, combos, trials } = schema;
 
@@ -47,13 +51,30 @@ function persistedQuestionSnapshot(config: unknown): string[] {
 }
 
 /** Create, start, poll, cancel, and list comparison runs for the session. */
-export function registerRunRoutes(app: FastifyInstance): void {
-  const db = getDb();
+export function registerRunRoutes(
+  app: FastifyInstance,
+  dependencies: { db?: Db; dispatcher?: WorkflowDispatcher; catalog?: typeof getModelCatalog } = {}
+): void {
+  // Dependency overrides let route tests use an isolated database and fake paid services.
+  const db = dependencies.db ?? getDb();
   const config = getAppConfig();
-  const workflowDispatcher = createWorkflowDispatcher(config.workflowSlug);
+  const workflowDispatcher = dependencies.dispatcher ?? createWorkflowDispatcher(config.workflowSlug);
+  const catalogLookup = dependencies.catalog ?? getModelCatalog;
 
   app.post("/api/runs", async (req, reply) => {
     const { sessionId } = asSessionRequest(req);
+    const suppliedId = req.headers["idempotency-key"];
+    if (suppliedId !== undefined && !z.string().uuid().safeParse(suppliedId).success) {
+      return reply.status(400).send({ error: "Idempotency-Key must be a UUID." });
+    }
+    const requestId = typeof suppliedId === "string" ? suppliedId : randomUUID();
+    const existing = await db.query.runs.findFirst({ where: eq(runs.id, requestId) });
+    if (existing) {
+      if (existing.sessionId !== sessionId) return reply.status(404).send({ error: "Not found" });
+      // The saved comparison owns its original input; a replay cannot replace it.
+      const data = await submitSavedRun(db, workflowDispatcher, requestId, sessionId);
+      return reply.status(data?.pending ? 202 : 200).send({ data });
+    }
     const parsed = runConfigSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.flatten() });
@@ -90,7 +111,7 @@ export function registerRunRoutes(app: FastifyInstance): void {
     }
 
     try {
-      const catalog = await getModelCatalog();
+      const catalog = await catalogLookup();
       const tooShort = tooShortEmbeddingModels(
         plan.config.embeddingModels,
         catalog.embedding
@@ -114,6 +135,15 @@ export function registerRunRoutes(app: FastifyInstance): void {
         // Decide admission under a lock so two simultaneous requests cannot
         // both read a stale count and both start a run.
         await lockRunAdmission(tx);
+        // Recheck under the same lock used for admission. Concurrent copies of
+        // one request reuse its row without consuming another slot or budget.
+        const replay = await tx.query.runs.findFirst({ where: eq(runs.id, requestId) });
+        if (replay) {
+          if (replay.sessionId !== sessionId) {
+            throw Object.assign(new Error("Run request ID is unavailable."), { statusCode: 409 });
+          }
+          return replay;
+        }
         await reapAbandonedRuns(tx, {
           strandedDraftSeconds: STRANDED_DRAFT_SECONDS,
           abandonedRunSeconds: ABANDONED_RUN_SECONDS,
@@ -130,6 +160,7 @@ export function registerRunRoutes(app: FastifyInstance): void {
         const [createdRun] = await tx
           .insert(runs)
           .values({
+            id: requestId,
             corpusId: plan.config.corpusId,
             sessionId,
             name: plan.config.name,
@@ -179,42 +210,20 @@ export function registerRunRoutes(app: FastifyInstance): void {
       throw err;
     }
 
-    try {
-      await workflowDispatcher.dispatch("run_bakeoff", [run.id]);
-    } catch (err) {
-      const failure =
-        err instanceof WorkflowDispatchError
-          ? err
-          : new WorkflowDispatchError(
-              "workflow_unavailable",
-              "The workflow dispatcher could not start the task.",
-              err instanceof Error ? err.message : String(err)
-            );
-      const publicError = safePersistedError(err, failure.message);
-      app.log.error(
-        {
-          runId: run.id,
-          errorName: err instanceof Error ? err.name : "Unknown",
-          code: failure.code,
-          statusCode: failure.statusCode,
-          detail: failure.detail,
-        },
-        "Workflow start failed"
-      );
-      const failed = await transitionRun(db, run.id, "draft", "failed", {
-        error: publicError,
-        finishedAt: new Date(),
-      });
-      if (failed) {
-        await appendRunEvent(db, run.id, "run.status", {
-          status: "failed",
-          error: publicError,
-        });
-      }
-      return reply.status(502).send({ error: publicError, code: failure.code });
-    }
+    const data = await submitSavedRun(db, workflowDispatcher, run.id, sessionId);
+    return reply.status(data?.pending ? 202 : 200).send({ data });
+  });
 
-    return { data: { runId: run.id } };
+  // Recovery only targets an owned saved run. It cannot create a comparison,
+  // alter its input, bypass admission, or restart a terminal comparison.
+  app.post<{ Params: { id: string } }>("/api/runs/:id/recover", async (req, reply) => {
+    const { sessionId } = asSessionRequest(req);
+    if (!z.string().uuid().safeParse(req.params.id).success) {
+      return reply.status(404).send({ error: "Not found" });
+    }
+    const data = await submitSavedRun(db, workflowDispatcher, req.params.id, sessionId);
+    if (!data) return reply.status(404).send({ error: "Not found" });
+    return reply.status(data.pending ? 202 : 200).send({ data });
   });
 
   // Static segment, so this is matched ahead of /api/runs/:id.

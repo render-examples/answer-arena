@@ -13,7 +13,8 @@ function renderDispatchError(error: unknown, taskSlug: string): WorkflowDispatch
         "workflow_auth",
         "The workflow dispatcher rejected its credentials.",
         detail,
-        statusCode
+        statusCode,
+        "rejected"
       );
     }
     if (statusCode === 404) {
@@ -21,14 +22,16 @@ function renderDispatchError(error: unknown, taskSlug: string): WorkflowDispatch
         "workflow_not_found",
         `The workflow task "${taskSlug}" is not available.`,
         detail,
-        statusCode
+        statusCode,
+        "rejected"
       );
     }
     return new WorkflowDispatchError(
       "workflow_unavailable",
       `The workflow dispatcher rejected the request (HTTP ${statusCode}).`,
       detail,
-      statusCode
+      statusCode,
+      statusCode === 408 ? "unknown" : "rejected"
     );
   }
   if (error instanceof ServerError) {
@@ -48,13 +51,15 @@ function renderDispatchError(error: unknown, taskSlug: string): WorkflowDispatch
 
 function createRenderWorkflowDispatcher(workflowSlug: string): WorkflowDispatcher {
   return {
-    async dispatch(taskName, args) {
+    async dispatch(taskName, args, idempotencyKey) {
       const token = process.env.RENDER_API_KEY;
       if (!token) {
         throw new WorkflowDispatchError(
           "workflow_auth",
           "The workflow dispatcher is not configured.",
-          "RENDER_API_KEY is not set"
+          "RENDER_API_KEY is not set",
+          undefined,
+          "rejected"
         );
       }
       const render = new Render({
@@ -63,7 +68,15 @@ function createRenderWorkflowDispatcher(workflowSlug: string): WorkflowDispatche
       });
       const taskSlug = `${workflowSlug}/${taskName}`;
       try {
-        await render.workflows.startTask(taskSlug, [...args]);
+        // A lost reply must be retried with this persisted key, not a new run.
+        const started = await render.workflows.startTask(taskSlug, [...args], {
+          idempotencyKey,
+          signal: AbortSignal.timeout(15_000),
+        });
+        // An incomplete reply is still uncertain; never record acceptance
+        // without the native identifier needed to recognize the original task.
+        if (!started.taskRunId) throw new Error("Workflow reply did not include a task run ID.");
+        return { taskRunId: started.taskRunId };
       } catch (error) {
         throw renderDispatchError(error, taskSlug);
       }
