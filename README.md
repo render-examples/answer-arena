@@ -20,7 +20,7 @@ A playground to compare search + answer setups side by side. Pick embedding, opt
   <a href="https://openrouter.ai" target="_blank" rel="noopener noreferrer">
     <img src="https://img.shields.io/badge/OpenRouter-Models-ff6b6b" alt="OpenRouter Models" />
   </a>
-  <a href="https://discord.gg/gvC7ceS9YS" target="_blank" rel="noopener noreferrer">
+  <a href="https://render.com/discord" target="_blank" rel="noopener noreferrer">
     <img src="https://img.shields.io/badge/Discord-Render%20Developers-5865F2?logo=discord&logoColor=white" alt="Render Developers Discord" />
   </a>
   <a href="https://discord.gg/fVyRaUDgxW" target="_blank" rel="noopener noreferrer">
@@ -202,7 +202,7 @@ Builds workspace packages, then runs core / db / gateway / web unit tests. Set `
 
 **Render:**
 - <a href="https://render.com/docs/workflows" target="_blank" rel="noopener noreferrer">Render Workflows</a>
-- <a href="https://discord.gg/gvC7ceS9YS" target="_blank" rel="noopener noreferrer">Render Developers Discord</a>
+- <a href="https://render.com/discord" target="_blank" rel="noopener noreferrer">Render Developers Discord</a>
 
 **OpenRouter:**
 - <a href="https://openrouter.ai/docs" target="_blank" rel="noopener noreferrer">OpenRouter docs</a>
